@@ -1,0 +1,31 @@
+name: Build macOS plugins
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install speexdsp pkg-config
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DBUILD_SHARED_LIBS=OFF -DPKG_CONFIG_USE_STATIC_LIBS=ON
+      - run: cmake --build build --config Release --parallel 3
+      - name: Bundle dependency and sign
+        run: |
+          set -e
+          for bundle in build/SpeexAEC_artefacts/Release/AU/*.component build/SpeexAEC_artefacts/Release/VST3/*.vst3; do
+            exe="$bundle/Contents/MacOS/Speex AEC"
+            dep=$(otool -L "$exe" | awk '/libspeexdsp.*dylib/{print $1;exit}')
+            if [ -n "$dep" ]; then
+              mkdir -p "$bundle/Contents/Frameworks"
+              cp -L "$(brew --prefix speexdsp)/lib/libspeexdsp.dylib" "$bundle/Contents/Frameworks/libspeexdsp.dylib"
+              install_name_tool -change "$dep" "@loader_path/../Frameworks/libspeexdsp.dylib" "$exe"
+              codesign --force --sign - "$bundle/Contents/Frameworks/libspeexdsp.dylib"
+            fi
+            codesign --force --sign - "$bundle"
+          done
+          mkdir -p dist
+          ditto -c -k --keepParent "build/SpeexAEC_artefacts/Release/AU/Speex AEC.component" dist/AU.zip
+          ditto -c -k --keepParent "build/SpeexAEC_artefacts/Release/VST3/Speex AEC.vst3" dist/VST3.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Speex-AEC-arm64
+          path: dist/
